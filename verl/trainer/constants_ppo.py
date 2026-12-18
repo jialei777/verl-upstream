@@ -21,7 +21,7 @@ import torch
 from ray._private.runtime_env.constants import RAY_JOB_CONFIG_JSON_ENV_VAR
 
 from verl.single_controller.ray.base import TRAINING_WORKER_OMP_NUM_THREADS_ENV
-from verl.utils.device import get_device_capability
+from verl.utils.distributed.device import BATCH_INVARIANT_ENV, get_device_capability
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,27 @@ def _default_omp_num_threads(config) -> int:
     return max(available_physical_cores() // n_gpus_per_node, 1)
 
 
+def export_batch_invariant_env():
+    """Export BATCH_INVARIANT_ENV into this process so get_ppo_ray_runtime_env() forwards it."""
+    os.environ.update(BATCH_INVARIANT_ENV)
+
+
+def batch_invariant_requested(config) -> bool:
+    """Whether any FSDP engine in the resolved config sets ``batch_invariant``.
+
+    The flag lives on the shared FSDP engine schema, so the critic and the ref expose it too; every
+    worker that installs the overrides needs the cuBLAS env exported before it starts.
+    """
+    engine_configs = (
+        config.actor_rollout_ref.actor.get("fsdp_config"),
+        config.actor_rollout_ref.ref.get("fsdp_config"),
+        config.critic.get("fsdp"),
+    )
+    return any(
+        engine_config is not None and engine_config.get("batch_invariant", False) for engine_config in engine_configs
+    )
+
+
 PPO_RAY_RUNTIME_ENV = {
     "env_vars": {
         "TOKENIZERS_PARALLELISM": "true",
@@ -178,6 +199,7 @@ def get_ppo_ray_runtime_env(config=None):
         "FLASH_ATTENTION_DETERMINISTIC",
         "NCCL_DETERMINISTIC",
         "NCCL_ALGO",
+        *BATCH_INVARIANT_ENV,
     ):
         val = os.environ.get(key)
         if val is not None:
